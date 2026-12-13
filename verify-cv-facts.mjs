@@ -1610,8 +1610,29 @@ function spellZhDates(value) {
     .replace(/(?<=\d)\s*(?:至|到|~|～)?\s*(?=(?:至今|迄今|现在|現在|目前)$)/, ' - ');
 }
 
+// French spellings of the same dates ("mars 2021 - aujourd'hui", "Avril 2021 –
+// Présent"), rewritten the way the reader below takes them. Without this, every
+// French CV whose job period is written in French landed in the "could not be
+// compared" gap, which is a warning on a document nothing was wrong with.
+// A word rewrite before dateEndpoints reads the value, the shape spellZhDates
+// above takes. It is not a DRIFT_FR-style profile: DRIFT_LANGUAGES and the
+// SCOPE_PROFILES feed the drift and scope checks on bullet text, not this
+// reader, and those run on the words as written.
+const FR_MONTHS = new Map(Object.entries({
+  janvier: 'jan', fevrier: 'feb', mars: 'mar', avril: 'apr', mai: 'may', juin: 'jun',
+  juillet: 'jul', aout: 'aug', septembre: 'sep', octobre: 'oct', novembre: 'nov', decembre: 'dec',
+}));
+// "aujourd'hui", "présent", "en cours": the open end of a range, as "present".
+const FR_PRESENT_WORDS = new Set(['present', 'presente', 'actuel', 'actuelle', 'maintenant']);
+function spellFrDates(value) {
+  return String(value)
+    .replace(/\baujourd\s*['\u2019]?\s*hui\b|\ben\s+cours\b/giu, 'present')
+    .replace(/\p{L}+/gu, word => FR_MONTHS.get(frFold(word))
+      ?? (FR_PRESENT_WORDS.has(frFold(word)) ? 'present' : word));
+}
+
 function dateEndpoints(value) {
-  const clean = spellZhDates(normalizeFact(stripMarkup(value))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
+  const clean = spellFrDates(spellZhDates(normalizeFact(stripMarkup(value)))).replace(/\s*--\s*/g, ' - ').replace(/\b((?:19|20)\d{2})-(\d{2})\b/g, '$2/$1');
   const parts = clean.split(/\s*[-–—]+\s*|\s+to\s+/);
   if (parts.length > 2) return null;
   const dates = parts.map(part => {
@@ -3285,15 +3306,49 @@ const FR_TITLE_NOUNS = new Set([
 const FR_SUBJECT_RE = /^(?:j'(?:ai|avais)\s+|je\s+|nous\s+avons\s+|nous\s+|on\s+a\s+)/u;
 const FR_ADVERB_RE = /^(?:(?:également|aussi|ensuite|notamment|principalement|activement|entièrement|totalement|pleinement|personnellement|directement|successivement|concrètement|réellement|efficacement|ainsi|puis|et)\s+)+/u;
 // A clause is one work item and the verb that governs it, so a coordinator
-// splits as a comma does, as in SCOPE_CLAUSE_SPLIT_RE.
-const FR_CLAUSE_SPLIT_RE = /\s*[,;:]\s*|\s+(?:et|puis|tandis\s+que|pendant\s+que|avant\s+de|après\s+avoir|apres\s+avoir|ainsi\s+que)\s+/iu;
+// splits as a comma does, as in SCOPE_CLAUSE_SPLIT_RE. A coordinator starts a
+// new clause only when a predicate follows it: "Aidé à la migration et au
+// déploiement du système" keeps its coordinated object with "Aidé", because a
+// detached fragment would otherwise vouch for a claim the source does not make.
+const FR_COORDINATOR_RE = /(\s+(?:et|puis|tandis\s+que|pendant\s+que|avant\s+de|après\s+avoir|apres\s+avoir|ainsi\s+que)\s+)/iu;
+
+/** Whether the text after a coordinator opens a new predicate, not another object. */
+function frOpensPredicate(text) {
+  // The typographic apostrophe is folded first: "j’ai dirigé" is the same
+  // subject as "j'ai dirigé", and boards print both.
+  const rest = String(text ?? '').replace(/[‘’]/gu, "'").replace(FR_ADVERB_RE, '').trim();
+  if (FR_SUBJECT_RE.test(rest)) return true;
+  // The supported multiword predicates are predicates too: "mis en place" and
+  // "pris en charge" open a clause even though their first word is a noun as
+  // often as a verb.
+  if (FR_SCOPE_PHRASES.some(([phrase]) => phrase.test(rest))
+    || FR_SCOPE_PHRASE_TIERS.some(([phrase]) => phrase.test(rest))) return true;
+  const first = rest.split(/\s+/u)[0] ?? '';
+  // The infinitive table the drift reader uses counts too ("écrire", "mettre",
+  // "prendre", "conduire"), not only the -er form, and so do the participles
+  // that do not end in "-é" ("écrit", "mis", "pris").
+  return FR_VERB_TIERS.has(first) || FR_PRESENT_TIERS.has(first) || /(?:er|é|ée|és|ées)$/u.test(first)
+    || FR_DRIFT_INFINITIVES.has(frFold(first)) || FR_DRIFT_PARTICIPLES.has(frFold(first));
+}
 
 /** Split a French statement into clauses, so a verb is weighed only against its own work item. */
 function frScopeClauses(statement) {
-  return String(statement ?? '')
-    .split(FR_CLAUSE_SPLIT_RE)
-    .map(clause => clause.trim())
-    .filter(Boolean);
+  const clauses = [];
+  for (const piece of String(statement ?? '').split(/\s*[,;:]\s*/u)) {
+    const parts = piece.split(FR_COORDINATOR_RE);
+    let current = parts[0] ?? '';
+    for (let i = 1; i < parts.length; i += 2) {
+      const next = parts[i + 1] ?? '';
+      if (frOpensPredicate(next)) {
+        clauses.push(current);
+        current = next;
+      } else {
+        current += parts[i] + next;
+      }
+    }
+    clauses.push(current);
+  }
+  return clauses.map(clause => clause.trim()).filter(Boolean);
 }
 
 /** A French clause with the typographic apostrophe folded and the quote marks and list marker removed, case kept. */
@@ -3408,7 +3463,7 @@ const FR_REACH_EVIDENCE = new RegExp(
 // so the claim needs a reach after it: a client, several places, all of them.
 const FR_DEPLOY_REACH = "(?:chez|aupr[eè]s\\s+de|dans\\s+(?:toutes|toute|tous|tout|l['’]\\s*ensemble|plusieurs|\\d+|les\\s+(?:[\\p{L}-]+\\s+){0,2}(?:[ée]quipes|services|filiales|pays|sites|[ée]tablissements|agences)))";
 const FR_USAGE_EVIDENCE = new RegExp(
-  `${FR_B}adopt|${FR_B}(?:(?:utilis|d[ée]ploy)[ée](?:e|s|es)?|repris(?:e|es)?)\\s+(?:par|chez|aupr[eè]s)`, 'iu',
+  `${FR_B}adopt|${FR_B}(?:(?:utilis|d[ée]ploy)[ée](?:e|s|es)?|repris(?:e|es)?)\\s+(?:par(?!\\p{L})|chez(?!\\p{L})|aupr[eè]s(?!\\p{L}))`, 'iu',
 );
 const FR_ADOPTION_CHECKS = [
   {
@@ -3422,9 +3477,9 @@ const FR_ADOPTION_CHECKS = [
     ),
     source: FR_REACH_EVIDENCE,
   },
-  { target: new RegExp(`${FR_B}adopt[ée](?:e|s|es)?\\s+par`, 'giu'), source: new RegExp(`${FR_B}adopt`, 'iu') },
-  { target: new RegExp(`${FR_B}utilis[ée](?:e|s|es)?\\s+par`, 'giu'), source: FR_USAGE_EVIDENCE },
-  { target: new RegExp(`${FR_B}repris(?:e|es)?\\s+par`, 'giu'), source: FR_USAGE_EVIDENCE },
+  { target: new RegExp(`${FR_B}adopt[ée](?:e|s|es)?\\s+par(?!\\p{L})`, 'giu'), source: new RegExp(`${FR_B}adopt`, 'iu') },
+  { target: new RegExp(`${FR_B}utilis[ée](?:e|s|es)?\\s+par(?!\\p{L})`, 'giu'), source: FR_USAGE_EVIDENCE },
+  { target: new RegExp(`${FR_B}repris(?:e|es)?\\s+par(?!\\p{L})`, 'giu'), source: FR_USAGE_EVIDENCE },
   {
     target: new RegExp(`${FR_B}d[ée]ploy[ée](?:e|s|es)?\\s+${FR_DEPLOY_REACH}`, 'giu'),
     source: new RegExp(`${FR_B}adopt|${FR_B}d[ée]ploy[ée](?:e|s|es)?\\s+${FR_DEPLOY_REACH}|${FR_B}d[ée]ploiement\\s+${FR_DEPLOY_REACH}`, 'iu'),
@@ -3586,9 +3641,14 @@ function frPredicateWords(statement) {
   const text = stripListMarker(statement);
   const label = text.match(/^([^,;:.!?]{1,60}):\s+(?=\S)/u);
   if (label) {
-    const [first] = frLowerClause(label[1]).replace(/'/gu, ' ').match(/[\p{L}]+/gu) ?? [];
+    const [first, afterFirst] = frLowerClause(label[1]).replace(/'/gu, ' ').match(/[\p{L}]+/gu) ?? [];
+    // A "-é" label before a noun complement ("Marché du paiement mobile") is
+    // more likely a noun than a verb, but it can be a verb with a partitive
+    // object ("Développé des outils"), so it stays a candidate without being
+    // certain: a wrong reading here warns instead of blocking.
     if (first && (isIrregular(first) || (isRegular(first) && !FR_DRIFT_NOUN_ENDING_RE.test(first)))) {
-      words.push({ word: frFold(first), certain: true });
+      const complement = FR_DRIFT_COMPLEMENT_OPENERS.has(frFold(afterFirst ?? ''));
+      words.push({ word: frFold(first), certain: !complement });
     }
   }
   frScopeClauses(label ? text.slice(label[0].length) : text).forEach((clause, index) => {
@@ -4356,9 +4416,11 @@ function sourceSpellsFact(sourceText, value) {
  * which are read the way CommonMark reads them (see the rules below).
  * A bracket pair with no link target after it is left alone.
  */
-export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
+export function collapseMarkdownLinks(text, { keepLines = false, assumeDefined = false } = {}) {
   // keepLines puts back the line breaks a removed span held, so the result
   // has the same line numbers as the input (claimEvidence cites lines).
+  // assumeDefined reads every `[label][ref]` as a link, for a line read
+  // without the definitions next to it (a withheld entry's heading).
   // A link kept as its label, with keepLines the line breaks around the label
   // in place: those before it, then those after it.
   const keep = (link, label) => {
@@ -4392,7 +4454,27 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
     }
     out += text[i++];
   }
-  out = out.replace(/\[\s*([^\][]*?)\s*\]\s?\[[^\][]*\]/g, (link, label) => keep(link, label));
+  // A reference link (`[label][ref]`, `[label][]`) is one only when its label
+  // is defined; otherwise, as CommonMark reads it, both brackets are text a
+  // reader sees, so `[Python] [SQL]` keeps SQL.
+  const labelKey = (label) => label.trim().replace(/\s+/g, ' ').toLowerCase();
+  const defined = new Set([...out.matchAll(/^[^\S\r\n]{0,3}\[([^\][]+)\]:/gm)].map(d => labelKey(d[1])));
+  const isDefined = (key) => assumeDefined || defined.has(key);
+  // The labels some link uses: `[text][ref]` uses only `ref` when `ref` is
+  // defined; otherwise each bracket may be a shortcut link of its own.
+  // `[label][]` and a bare `[label]` use `label`.
+  const used = new Set();
+  for (const m of text.matchAll(/\[([^\][]*)\](?:\s?\[([^\][]*)\])?(?![(:])/g)) {
+    const ref = m[2]?.trim() ? labelKey(m[2]) : null;
+    if (ref && isDefined(ref)) {
+      used.add(ref);
+      continue;
+    }
+    used.add(labelKey(m[1]));
+    if (ref) used.add(ref);
+  }
+  out = out.replace(/\[\s*([^\][]*?)\s*\]\s?\[([^\][]*)\]/g, (link, label, ref) =>
+    isDefined(labelKey(ref.trim() ? ref : label)) ? keep(link, label) : link);
   // A definition is dropped whole. Anything that is not one, as CommonMark
   // reads it, is text a reader sees and stays:
   //   - it starts its line, after at most three spaces, and cannot interrupt a
@@ -4403,17 +4485,25 @@ export function collapseMarkdownLinks(text, { keepLines = false } = {}) {
   //     line or the next, and may wrap, but never across a blank line;
   //   - nothing else follows on its last line.
   // A definition right under another one starts its block only once the one
-  // above is gone, so the pass repeats until nothing changes.
+  // above is gone, so the pass repeats until nothing changes. A definition no
+  // link uses (`[Languages]: Python`) reads as a line of the CV, so it stays,
+  // but it still opens the block for one under it: it is set aside as a
+  // placeholder line, which is no paragraph, and put back at the end.
   const sp = String.raw`[^\S\r\n]`;
   const wrap = String.raw`\r?\n(?!${sp}*$)`;
   const title = String.raw`(?:"(?:[^"\r\n]|${wrap})*"|'(?:[^'\r\n]|${wrap})*'|\((?:[^()\r\n]|${wrap})*\))`;
-  const paragraphAbove = String.raw`^(?!${sp}{0,3}#{1,6}(?:${sp}|$))${sp}*\S[^\r\n]*\r?\n`;
+  const paragraphAbove = String.raw`^(?!${sp}{0,3}#{1,6}(?:${sp}|$))(?!\uE000\d+\uE001\r?\n)${sp}*\S[^\r\n]*\r?\n`;
   const definition = new RegExp(String.raw`^(?<!${paragraphAbove})${sp}{0,3}\[[^\][]+\]:${sp}*(?:\r?\n${sp}*)?(?:<[^<>\r\n]*>|\S+)(?:(?:${sp}+|${sp}*\r?\n${sp}*)${title})?${sp}*(?=\r?$)`, 'gm');
+  const unused = [];
   for (let before = ''; before !== out;) {
     before = out;
-    out = out.replace(definition, (span) => (keepLines ? blankSpan(span) : ' '));
+    out = out.replace(definition, (span) => {
+      if (used.has(labelKey(/\[([^\][]+)\]/.exec(span)[1]))) return keepLines ? blankSpan(span) : ' ';
+      unused.push(span);
+      return `\uE000${unused.length - 1}\uE001`;
+    });
   }
-  return out;
+  return unused.length ? out.replace(/\uE000(\d+)\uE001/g, (_, n) => unused[n]) : out;
 }
 
 // Use the escape for backticks in the Markdown regexes so the CLI help
@@ -4645,7 +4735,9 @@ function withheldNames(title, employment = false) {
   // length stays as written; and no trailing Pandoc attribute block ("{#id .class}").
   const shown = String(title).replace(/\s*\{[^{}]*\}\s*$/, '')
     .replace(/(?<!\x60)(\x60+)(?!\x60)([\s\S]*?[^\x60])\1(?!\x60)/g, (_, ticks, code) => codeSpanText(code));
-  const raw = stripMarkup(collapseMarkdownLinks(shown));
+  // The heading is read without the CV's definitions, so `[Harbor Scanner][hs]`
+  // counts as the name it shows when hs is defined.
+  const raw = stripMarkup(collapseMarkdownLinks(shown, { assumeDefined: true }));
   const full = normalizeFact(foldPdfPunctuation(raw));
   if (!full) return [];
   if (!employment) return [full];
@@ -5301,7 +5393,15 @@ function runSelfTest(missingConfigPath) {
   equal('links keep their line numbers for evidence',
     collapseMarkdownLinks('[Profile\nlink](https://example.invalid)\n[a\nb][ref]\n\n[ref]:\nhttps://x.invalid\nKafka', { keepLines: true }).split('\n').length, 8);
   equal('a line break before a link label stays before it',
-    collapseMarkdownLinks('[\nKafka](https://example.invalid) [\nSpark][r]', { keepLines: true }), '\nKafka \nSpark');
+    collapseMarkdownLinks('[\nKafka](https://example.invalid) [\nSpark][r]\n\n[r]: https://x.invalid', { keepLines: true }).split('\n\n')[0], '\nKafka \nSpark');
+  equal('brackets with no reference definition are text, not a link',
+    collapseMarkdownLinks('Skills: [Python] [SQL] [AWS]'), 'Skills: [Python] [SQL] [AWS]');
+  equal('a resolved reference does not use the definition named by its text',
+    collapseMarkdownLinks('[Portfolio][p]\n\n[Portfolio]: Kafka\n\n[p]: https://example.invalid/work').replace(/\s+/g, ' ').trim(),
+    'Portfolio [Portfolio]: Kafka');
+  equal('a used definition under an unused one is still removed',
+    collapseMarkdownLinks('[Project][p]\n\n[unused]: https://example.invalid/other\n[p]: https://example.invalid/kafka').replace(/\s+/g, ' ').trim(),
+    'Project [unused]: https://example.invalid/other');
   equal('no evidence unless asked',
     'evidence' in verifyFacts('- Reduced model deployment time to 4 hours.', { sourcePaths: [exampleCv], configPath: missingConfigPath }), false);
   equal('two plan horizons do not trigger a coverage warning',
