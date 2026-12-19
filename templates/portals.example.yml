@@ -1494,6 +1494,7 @@ search_queries:
 #   meituan         zhaopin.meituan.com  (zh-CN board; each keywords: entry queried server-side, results deduped)
 #   alibaba         talent.alibaba.com   (zh-CN board; each keywords: entry queried server-side, results deduped)
 #   aldi-nord       www.aldi-nord.de, www.aldi.(nl|be|lu|fr|es|pt|pl)  (ALDI Nord's own country sites; optional aldi_nord: block, see below)
+#   atlassian       www.atlassian.com/company/careers/...  (Atlassian's own careers site, any careers path; the whole board is read from /company/careers/all-jobs)
 #   gupy            portal.gupy.io       (pt-BR board-wide Gupy search; each gupy.keywords entry swept separately, results
 #                   deduped. A single tenant's <slug>.gupy.io career page is NOT claimed)
 #   kariyer         www.kariyer.net/is-ilanlari[/<city>|/<position>|?kw=...]  (TR board-wide; the
@@ -2336,6 +2337,11 @@ search_queries:
 #   max_pages: 500                        # optional, 10 postings/page (default 500, max 1000); a whole list is
 #                                         # 2 requests per locale, since the API returns pages cumulatively
 #   enabled: true
+#
+# - name: Atlassian                      # single-company; every posting is embedded in the server-rendered jobs page
+#   careers_url: https://www.atlassian.com/company/careers/all-jobs   # auto-detects any www.atlassian.com careers path
+#   provider: atlassian                   # optional — the careers URL also auto-detects; one request for the whole board
+#   enabled: true                         # the whole worldwide board; location is left to location_filter
 #
 # - name: Bolt                           # single-company; Next.js careers page, every position in one HTML response
 #   careers_url: https://bolt.eu/en/careers/positions/   # a branded domain: never auto-detected
@@ -4043,6 +4049,11 @@ tracked_companies:
     notes: "Remote, distributed team. AI-powered test management platform for QA and engineering teams."
     enabled: false
 
+  - name: Atlassian
+    careers_url: https://www.atlassian.com/company/careers/all-jobs
+    notes: "Sydney HQ. Team collaboration and developer tools: Jira, Confluence, Loom."
+    enabled: true
+
   # -- Dev Tools / AI Infra (DevRel, SA, FDE focus) --
 
   - name: Supabase
@@ -4774,6 +4785,25 @@ job_boards:
     enabled: false
     notes: "VC portfolio board (Getro)"
 
+  - name: TLV Partners (portfolio)     # Tel Aviv. Early-stage VC; Israeli startups, many hiring in Israel and remote.
+    careers_url: https://jobs.tlv.partners/jobs
+    provider: getro
+    enabled: false
+    notes: "Israeli VC portfolio board (Getro)"
+
+  - name: Grove Ventures (portfolio)   # Israel. Early-stage deep-tech VC (semiconductors, infrastructure, AI).
+    careers_url: https://careers.grovevc.com/jobs
+    provider: getro
+    enabled: false
+    notes: "Israeli deep-tech VC portfolio board (Getro)"
+
+  - name: Innovation Endeavors (portfolio)  # Palo Alto / Tel Aviv. Early-stage VC; US and Israeli portfolio.
+    careers_url: https://jobs.innovationendeavors.com/jobs
+    provider: getro
+    getro_max_pages: 150   # ~2,500 jobs (2026-12); the default 40 pages reads about 800
+    enabled: false
+    notes: "US/Israel VC portfolio board (Getro)"
+
   # ── Getro — regional / economic-development "tech ecosystem" boards ─
   # Getro doesn't only power VC portfolio boards above -- city and regional
   # economic-development orgs run their own Getro-backed "tech ecosystem" job
@@ -4806,6 +4836,19 @@ job_boards:
     provider: consider
     enabled: false
     notes: "Swiss VC portfolio board (Consider)"
+
+  - name: JVP (portfolio)              # Jerusalem. Jerusalem Venture Partners; Israeli portfolio.
+    careers_url: https://jobs.jvpvc.com/jobs
+    provider: consider
+    enabled: false
+    notes: "Israeli VC portfolio board (Consider)"
+
+  - name: Bessemer Venture Partners (portfolio)  # US / Europe / Israel / India. Large global board.
+    careers_url: https://jobs.bvp.com/jobs
+    provider: consider
+    max_pages: 16          # ~7,200 jobs (2026-12); the default 10 requests read 5,000
+    enabled: false
+    notes: "Global VC portfolio board (Consider)"
 
   # ── Swiss startup job boards ───────────────────────────────────────
   # Aggregators of Swiss startup roles. No extra config — auto-detected from
