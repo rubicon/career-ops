@@ -38,7 +38,7 @@ import { LEGACY_COLMAP, TSV_REQUIRED_FIELDS, detectColumns, isHeaderRow, isUnset
 // The ATS vendor table shared with analyze-patterns.mjs and the scanners, so
 // the URL cell's label and the per-vendor analysis name a board identically.
 import { atsVendorOf } from './ats-vendor.mjs';
-import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
+import { resolveTrackerPath, resolveWorkspaceRoot, resolvePdfIndexPath, trackerLockDirFor, acquireTrackerLock, readUserText, writeFileAtomic, backupFileAtomically, normalizeCompany, companiesMatchIgnoringCorporateForm, cell, loadCanonicalStates, findDeadReportLink, rebuildRow, trackerLinkDirsFor, reportLinkPath, containedReportFile, reportUrlToken, resolveCanonicalStateId, stripStatusDecoration } from './tracker-utils.mjs';
 // Canonical posting-URL key and URL comparison, shared with the other tracker
 // scripts and scan.mjs so the definitions cannot drift apart.
 import { normalizeUrl, isLossyPostingKey, fragmentRouteKey, isAggregatorUrl, aggregatorDomain, aggregatorPostingId, postingUrlRelation } from './url-key.mjs';
@@ -151,6 +151,35 @@ function writeTrackerReplacing(file, nextText) {
 function fileIdentity(file) {
   const stats = lstatSync(file, { bigint: true });
   return { dev: stats.dev, ino: stats.ino, isLink: stats.isSymbolicLink() };
+}
+
+/**
+ * Where an applied addition goes in merged/: its own name, or `<name>.2.tsv` and
+ * up when that name holds the addition of another report. Batch workers name the
+ * file after the offer id, and ids repeat with a new batch-input.tsv.
+ */
+function archivePathFor(mergedDir, file, content, reportCell) {
+  // The shared link parser: a report name may hold balanced parentheses.
+  const report = (text) => parseMarkdownLinks(reportCell(text) ?? '')
+    .map((link) => /(?:^|\/)reports\/(.+)$/.exec(String(link.target).replace(/^<|>$/g, ''))?.[1]).find(Boolean) ?? null;
+  const incoming = report(content);
+  const taken = (path) => {
+    // A link, or an archived file with no report, is replaced as before. An
+    // addition with no report (a SKIP row) does not replace one that has one.
+    if (!existsSync(path) || fileIdentity(path).isLink) return false;
+    const held = report(readFileSync(path, 'utf-8'));
+    return held !== null && held !== incoming;
+  };
+  const stem = basename(file, '.tsv');
+  // The slot that already holds this report wins, wherever it sits.
+  const slots = existsSync(mergedDir) ? readdirSync(mergedDir).filter((name) => name === file
+    || (name.startsWith(`${stem}.`) && /^\d+\.tsv$/.test(name.slice(stem.length + 1)))) : [];
+  const same = incoming && slots.map((name) => join(mergedDir, name))
+    .find((slot) => !fileIdentity(slot).isLink && report(readFileSync(slot, 'utf-8')) === incoming);
+  if (same) return same;
+  let path = join(mergedDir, file);
+  for (let n = 2; taken(path); n++) path = join(mergedDir, `${stem}.${n}.tsv`);
+  return path;
 }
 
 // Give `from` the name `to` as well, never replacing a file that is already there.
@@ -1615,7 +1644,7 @@ export async function mergeTracker(options = {}) {
    * @param {string} filename - Source filename used in warning messages.
    * @returns {object|null} Parsed tracker addition, or null when malformed.
    */
-  function parseTsvContent(content, filename) {
+  function parseTsvContent(content, filename, allowHeaderless = ALLOW_HEADERLESS) {
     // Split the RAW content: trimming the whole file strips the data row's
     // trailing tab, and that tab IS the final empty cell (`…\tnotes\t` for an
     // absent url). Trimming first made a row's last column disappear, so the
@@ -1657,7 +1686,7 @@ export async function mergeTracker(options = {}) {
     // and is re-headed with the nine core labels only would leave the extra cell
     // unlabelled, and parseHeadedAddition reads by label, so the value is dropped
     // while the file is archived.
-    if (!ALLOW_HEADERLESS) {
+    if (!allowHeaderless) {
       console.warn(`⚠️  Skipping ${filename}: headerless tracker-addition refused — a positional file (TSV or Markdown row) cannot say which cell is the score and which is the status (#1427/#1799). Add a header row with one matching label for every populated field — num, date, company, role, status, score, pdf, report, notes, plus via, location or url when the row carries them — in the same order as the data cells, so every field resolves by name; or re-run with --allow-headerless to accept this legacy file`);
       return null;
     }
@@ -1803,7 +1832,7 @@ export async function mergeTracker(options = {}) {
     // such as the web evaluate flow read as success: the score showed and the
     // Pipeline tab stayed empty. With nothing pending, no file is created.
     const appContent = existsSync(APPS_FILE)
-      ? readFileSync(APPS_FILE, 'utf-8')
+      ? readUserText(APPS_FILE)
       : createMissingTracker();
     if (appContent === null) return 0;
     // Test-only synchronization hook: the concurrent merge test waits for the
@@ -3233,7 +3262,10 @@ export async function mergeTracker(options = {}) {
       let strandedAdditions = 0;
       for (const file of archivable) {
         const pending = join(ADDITIONS_DIR, file);
-        const archived = join(MERGED_DIR, file);
+        const archived = archivePathFor(MERGED_DIR, file, readContents.get(file), (text) => parseTsvContent(text, file, true)?.report);
+        if (basename(archived) !== file) {
+          console.warn(`⚠️  merged/ already has a ${file} for another report, so this one is archived as ${basename(archived)}`);
+        }
         const { dev, ino, isLink } = fileIdentity(pending);
         // After a merge that put a version back and stopped, both names can be
         // the same file. A rename then does nothing, and leaves it pending.
